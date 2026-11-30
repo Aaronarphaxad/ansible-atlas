@@ -13,7 +13,7 @@ function setDetailHidden(h){
 // The keyboard shortcuts overlay (?).
 function showShortcuts(){
   if(document.querySelector(".overlay"))return;
-  const rows=[["/","Search"],["1 – 6","Switch tab (Playbooks, Roles, Inventory, Run plan, Files, Overview)"],
+  const rows=[["/","Search"],["1 – 7","Switch tab (Playbooks, Roles, Inventory, Run plan, Files, Overview, Field Notes)"],
     ["← · →","Map: go to parent · go to first child (expands it)"],["↑ · ↓","Map: previous · next node in the same column"],
     ["Enter · Space","Map: expand / collapse the selected node"],["N · Shift+N","Map: next · previous search match"],
     ["F","Fit the map to the screen"],["Double-click","Fit (on empty map space) · expand/collapse (on a node)"],

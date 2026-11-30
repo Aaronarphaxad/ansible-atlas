@@ -14,10 +14,11 @@ Notes for the **staging web tier**. See also the [database notes](db-notes.md) a
 ## Deploy
 
 1. Check the inventory: `inventories/staging/hosts.yml`
-2. Run the playbook:
+2. Run the playbook (the vault password file lives on the control node only):
 
    ```bash
-   ansible-playbook -i inventories/staging site.yml --tags config
+   V="--vault-password-file ~/.ansible/staging.vault"
+   ansible-playbook -i inventories/staging site.yml $V --tags config
    ```
 
 3. Confirm the health check passes

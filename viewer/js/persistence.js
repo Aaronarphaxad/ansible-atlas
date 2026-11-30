@@ -12,7 +12,7 @@ function saveState(){
   if(restoring||!D)return;
   try{
     const views={};for(const[k,V]of Object.entries(VIEWS))views[k]={tx:V.tx,ty:V.ty,k:V.k,exp:[...V.expanded]};
-    sessionStorage.setItem(STATE_KEY,JSON.stringify({tab:current,sel:selected,selKey:selectedNode&&selectedNode.key,plan:planState,files:fileState,views,
+    sessionStorage.setItem(STATE_KEY,JSON.stringify({tab:current,sel:selected,selKey:selectedNode&&selectedNode.key,plan:planState,files:fileState,fn:typeof fnState!=="undefined"?fnState:null,views,
       scroll:$("#detail").scrollTop,pageScroll:(document.querySelector(".page")||{}).scrollTop||0}));
   }catch(_){}
 }
@@ -27,6 +27,7 @@ function restoreState(st){
     for(const[k,v]of Object.entries(st.views||{})){const V=VIEWS[k];if(!V)continue;
       const keys=new Set(V.nodes.map(n=>n.key));V.expanded=new Set((v.exp||[]).filter(x=>keys.has(x)));V.tx=v.tx;V.ty=v.ty;V.k=v.k;V.fitted=true;}
     Object.assign(planState,st.plan||{});Object.assign(fileState,st.files||{});
+    if(st.fn&&typeof fnState!=="undefined"){Object.assign(fnState,st.fn);fnState.open=fnState.open||{};if(fnState.topic&&!FN_TOPIC.has(fnState.topic))fnState.topic=null;}
     setTab(TABS.some(t=>t[0]===st.tab)?st.tab:"playbooks");
     if(st.sel&&ENT[st.sel]){selected=st.sel;const V=VIEWS[current];selectedNode=V?(V.nodes.find(n=>n.key===st.selKey&&n.e===st.sel)||null):null;
       renderDetail(ENT[st.sel]);markSelected();$("#detail").scrollTop=st.scroll||0;}

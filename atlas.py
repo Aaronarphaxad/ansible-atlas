@@ -61,7 +61,7 @@ try:
 except ImportError:  # pragma: no cover
     _missing_pyyaml()
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 HERE = Path(__file__).resolve().parent
 VIEWER_DIR = HERE / "viewer"
 TEMPLATE = VIEWER_DIR / "index.html"   # page shell; pulls in viewer/css/* and viewer/js/*
@@ -638,6 +638,733 @@ TASK_KEYWORDS = {
 INCLUDE_TASK_MODS = {"include_tasks", "import_tasks", "include"}
 ROLE_MODS = {"include_role", "import_role"}
 PLAY_KEYS_SECTIONS = ["pre_tasks", "roles", "tasks", "post_tasks", "handlers"]
+
+
+# --------------------------------------------------------------------------- field notes
+#
+# Field notes turn the comments and Markdown already in a repo into an operator's guide,
+# with no AI and no annotations required. Everything here is a plain, explainable rule:
+#
+#   1. Collect notes: every block of `#` comment lines, every Jinja {# ... #} comment and
+#      every Markdown section (heading + body) from the files Atlas embedded (so redaction,
+#      --no-sources and vault handling apply exactly as they do to the file viewer).
+#   2. Anchor each note to what it sits on: the task, variable, function or file below it.
+#   3. Extract facts with patterns: shell commands (in code blocks, indented comment lines
+#      or `backticks` starting with a known command), NAME=value definitions and $NAME uses,
+#      server paths, log paths and systemd units.
+#   4. Link notes to the repo by EXACT names Atlas already knows (variables, roles, groups,
+#      hosts, playbooks, files). Plain dictionary words only link when written in `backticks`.
+#   5. Label each note (gotcha, how-to, why, history) by keyword rules, keeping the rule
+#      that fired so the page can show why.
+#   6. Group notes into topics using the words in role, playbook, script and document names:
+#      a name's most widely shared word becomes its topic (nfs_server, nfs_client and
+#      nfs-troubleshooting.md all become "nfs"). Each topic also gets the facts Ansible itself
+#      knows: the server files its roles write and the systemd units they install.
+#
+# A repo with few comments simply gets a short Field Notes tab; nothing else changes.
+
+NOTE_HASH_EXT = {".yml", ".yaml", ".sh", ".bash", ".zsh", ".ksh", ".py", ".cfg", ".ini", ".conf", ".j2",
+                 ".jinja", ".jinja2", ".pl", ".rb", ".service", ".timer", ".toml", ""}
+NOTE_MD_EXT = {".md", ".markdown", ".mdown", ".mkd"}
+NOTE_MIN_CHARS = 40
+NOTE_MAX = 5000
+NOTE_TEXT_MAX = 8000
+
+CMD_WORDS = set("""sudo systemctl journalctl ansible ansible-playbook ansible-vault ansible-galaxy ansible-inventory
+ansible-doc ansible-lint git curl wget ssh scp rsync tail head cat less grep egrep zgrep awk sed ls find du df free
+ps pgrep pkill kill mount umount showmount exportfs docker podman kubectl helm npm npx node python python3 pip pip3
+openssl certbot nginx haproxy socat nc ss netstat ip ping dig nslookup mongo mongosh mongodump mongorestore redis-cli
+psql mysql firewall-cmd ufw iptables chmod chown mkdir cp mv ln touch echo printf export cd source tar crontab
+visudo useradd usermod userdel passwd id getent hostnamectl timedatectl dnf yum apt apt-get rpm subscription-manager
+stat test bash sh make terraform vault aws gcloud az logrotate update-ca-trust trust nfsstat setsid flock timeout
+tee wc sort uniq jq yq env watch""".split())
+UNIT_SUFFIXES = (".service", ".timer", ".socket", ".path", ".mount")
+COMMON_ENV = {"HOME", "USER", "PATH", "PWD", "SHELL", "HOSTNAME", "RANDOM", "LINENO", "EUID", "UID", "IFS", "TERM",
+              "LANG", "TMPDIR", "OLDPWD", "BASH_SOURCE", "PPID"}
+NOTE_STOPWORDS = set("""the and for with from into onto this that these those what when where which while there here
+then than not are was were has have had but all any its it's your you our their them they who how why can will would
+should could does did done each every some only also just very more most other such same about after before over
+under again once both few yes no out off own one two use used using via per new old see note notes file files""".split())
+
+TOPIC_STOP = set("""main yml yaml j2 md sh py cfg ini conf txt json tasks task defaults default vars var templates
+template files file handlers handler meta roles role playbook playbooks the and for with from into to of a an on in
+how add adding new update updating provision provisioning setup set install installing run running use using manage
+managing managed config configure configuring readme doc docs runbook runbooks note notes guide all site staging
+production prod dev test tests example examples app application apps script scripts tool tools bin lib check checks
+one two own make making do does renew renewal general common local remote host hosts group groups inventory
+inventories overview intro introduction about usage requirement requirements structure project""".split())
+TOPIC_SYNONYMS = {"lb": "loadbalancer", "haproxy": "loadbalancer", "balancer": "loadbalancer",
+                  "cert": "certificate", "certs": "certificate", "ssl": "certificate", "tls": "certificate",
+                  "letsencrypt": "certificate", "acme": "certificate", "certbot": "certificate",
+                  "account": "user", "deployment": "deploy", "deploying": "deploy", "deployer": "deploy",
+                  "release": "deploy", "alerting": "alert", "notification": "notify", "notifier": "notify",
+                  "mongo": "mongodb", "postgresql": "postgres", "logging": "log", "logs": "log"}
+
+NOTE_KIND_RULES = [
+    ("gotcha", re.compile(r"\b(?:NOT|NEVER|ONLY|MUST|DO NOT|DON'T)\b"), None),
+    ("gotcha", re.compile(r"(?i)\b(never|don'?t|do not|must not|mustn'?t|careful|beware|warning|caution|gotcha|"
+                          r"dangerous|quietly|silently|falls? back|will (?:break|fail)|irreversible|expires?|expired|"
+                          r"not optional|by accident|accidentally|bites?)\b"), None),
+    ("why", re.compile(r"(?i)\b(because|so that|otherwise|the reason|which is why|this is why|that is why|"
+                       r"in order to|deliberately|on purpose)\b"), None),
+    ("history", re.compile(r"(?i)\b(?:until|since|before|as of)\s+(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]+\s+\d{4}|"
+                           r"[A-Za-z]+\s+\d{4})|\b(used to|previously|no longer|historically|legacy|was removed|"
+                           r"was changed)\b|\b(?:19|20)\d{2}-\d{2}-\d{2}\b"), None),
+    ("howto", re.compile(r"(?im)^\s*(?:\d+[.)]\s+)?(run|set|add|use|create|copy|install|enable|disable|check|edit|"
+                         r"restart|re-run|rerun|follow|open|log in|ssh|deploy|remove|delete|rotate|renew)\b"), None),
+]
+NOTE_KIND_ORDER = ["gotcha", "howto", "why", "history", "note"]
+
+SERVER_PATH_RE = re.compile(r"(?<![\w.~/$@-])/(?:etc|var|usr|opt|home|root|srv|run|tmp|lib|lib64|mnt|data|boot)"
+                            r"(?:/(?:[^\s`'\",;:()<>\[\]{}|*]|\{\{[^}]*\}\})*)*")
+UNIT_CMD_RES = [
+    re.compile(r"journalctl\b[^|;&\n`]*?(?:-u\s*|--unit[= ])([\w@.:{}* -]*?[\w@.}*])(?=\s|$|`|'|\"|\))"),
+    re.compile(r"systemctl\s+(?:--?[\w-]+\s+)*(?:status|restart|start|stop|reload|enable|disable|is-active|is-enabled|"
+               r"is-failed|cat|show|list-timers|reset-failed)\s+(?:--?[\w-]+\s+)*([\w@.:{}*-]+)"),
+]
+# A real unit name: "nginx", "tlef-deploy@biocbot.timer", "tlef-unit-failed@.service" (a template).
+UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.:-]*(?:@[\w.:-]*)?(?:\.(?:service|timer|socket|path|mount|target))?$")
+SHELL_DEF_RE = re.compile(r"^(?:export\s+|readonly\s+)?([A-Z][A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|\S*)")
+SHELL_USE_RE = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)\}?")
+BACKTICK_RE = re.compile(r"`([^`\n]+)`")
+DECOR_RE = re.compile(r"^[\s#=*~_+\-./|]{3,}$")
+BOILER_RE = re.compile(r"(?i)(managed by ansible|ansible managed|do not edit|-\*-\s*coding|^\s*vim?:|shellcheck "
+                       r"disable|noqa|pylint:|type:\s*ignore)")
+CODEY_RE = re.compile(r"^\s*(-\s+[\w.]+:|[\w.\"'-]+:\s*\S*\s*$|[\w.-]+\s*=\s*\S|\{\{|\}\}|\{%|[\w.]+\(.*\)\s*;?$|</?\w+[ >]|"
+                      r"[;{}]\s*$|(if|fi|then|else|done|do|for|while|return|elif|import|from)\b)")
+SCRIPTY_RE = re.compile(r"(?m)^\s*(if|then|fi|for|while|do|done|case|esac|elif|function)\b|\(\)\s*\{|\$\(\(|^\s*\}\s*$|"
+                        r"^\s*(local|return|set -[euo])\b")
+SENTENCE_RE = re.compile(r"[A-Za-z]{2,}[,]?\s+[a-z]{2,}\s+[a-z]{2,}")
+
+
+def _stem(w):
+    w = w.lower()
+    w = TOPIC_SYNONYMS.get(w, w)
+    if len(w) > 4 and w.endswith("ies"):
+        w = w[:-3] + "y"
+    elif len(w) > 5 and w.endswith("ing"):
+        w = w[:-3]
+    elif len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is", "os")):
+        w = w[:-1]
+    return TOPIC_SYNONYMS.get(w, w)
+
+
+def _name_words(name):
+    """Words in a role/playbook/document name, as (stem, original) pairs, generic words removed."""
+    out = []
+    for raw in re.findall(r"[A-Za-z][A-Za-z0-9]*", re.sub(r"([a-z])([A-Z])", r"\1 \2", str(name))):
+        st = _stem(raw)
+        if (len(st) < 3 and raw.upper() != raw) or st in TOPIC_STOP or raw.lower() in TOPIC_STOP or st.isdigit() \
+                or raw.lower() in NOTE_STOPWORDS or re.match(r"^[a-z]+\d+$", st):
+            continue
+        out.append((st, raw))
+    return out
+
+
+def _first_sentence(text, limit=220):
+    flat = " ".join(text.split())
+    m = re.match(r"(.+?[.!?])(?:\s|$)", flat)
+    s = m.group(1) if m and len(m.group(1)) >= 20 else flat
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def _dedent(lines):
+    ind = [len(l) - len(l.lstrip(" ")) for l in lines if l.strip()]
+    k = min(ind) if ind else 0
+    return [l[k:] if l.strip() else "" for l in lines]
+
+
+def _is_command(line):
+    s = line.strip()
+    if s.startswith("$ "):
+        s = s[2:]
+    if not s or s.startswith("#"):
+        return False
+    first = s.split()[0]
+    return first in CMD_WORDS or bool(SHELL_DEF_RE.match(s)) or (first.startswith(("./", "/usr/", "/opt/")) and " " in s)
+
+
+def _split_prose_code(lines, md_lang=None):
+    """Split a note body into prose lines and commands. Code is: indented (4+) lines in a
+    comment, or the lines of a Markdown fence. A run of code lines becomes one command when
+    it starts like a shell command; a trailing backslash continues the line."""
+    prose, cmds, run = [], [], []
+
+    def flush():
+        if not run:
+            return
+        body = "\n".join(l[2:] if l.startswith("$ ") else l for l in run).strip("\n")
+        run.clear()
+        joined = re.sub(r"\\\n\s*", " ", body)
+        real = [l for l in joined.split("\n") if l.strip() and not l.strip().startswith("#")]
+        if not real or "{{" in body or "{%" in body:
+            return  # a template, not something an operator types
+        if len(real) <= 8 and not SCRIPTY_RE.search(body):
+            if not any(_is_command(l) for l in real):
+                return
+            if md_lang is None:
+                # Indented lines in a comment can be wrapped prose too: keep commands, their
+                # continuation lines (after a trailing backslash or a pipe) and # comments.
+                kept, cont = [], False
+                for l in body.split("\n"):
+                    st = l.strip()
+                    if not st:
+                        continue
+                    if cont or _is_command(st) or st.startswith(("#", "|")):
+                        kept.append(l)
+                    cont = st.endswith(("\\", "|", "&&"))
+                body = "\n".join(kept)
+            cmds.append(body)
+            return
+        # A script listing: keep only its lines that are commands on their own.
+        cmds.extend(l.strip() for l in real if _is_command(l) and not SCRIPTY_RE.search(l) and len(l) < 200
+                    and not SHELL_DEF_RE.match(l.strip()))
+
+    for l in lines:
+        code = (len(l) - len(l.lstrip(" ")) >= 4 and l.strip()) or l.lstrip().startswith("$ ")
+        if code:
+            run.append(l[4:] if l.startswith("    ") else l.lstrip())
+        elif not l.strip() and run:
+            run.append("")
+        else:
+            flush()
+            prose.append(l)
+    flush()
+    return prose, [c.strip("\n") for c in cmds if c.strip()]
+
+
+def _note_kinds(prose_text, has_cmd):
+    kinds, seen = [], set()
+    for kind, rx, _ in NOTE_KIND_RULES:
+        if kind in seen:
+            continue
+        m = rx.search(prose_text)
+        if m:
+            seen.add(kind)
+            kinds.append([kind, f"“{m.group(0).strip()[:40]}”"])
+    if has_cmd and "howto" not in seen:
+        kinds.append(["howto", "has a command to copy"])
+    if not kinds:
+        kinds.append(["note", "no keyword rule matched"])
+    kinds.sort(key=lambda k: NOTE_KIND_ORDER.index(k[0]))
+    return kinds
+
+
+def _hash_comment_blocks(text, ext):
+    """(start_line, end_line, body_lines) for each run of whole-line # comments (1-based lines)."""
+    lines = text.split("\n")
+    blocks, cur, start = [], [], 0
+    for i, l in enumerate(lines):
+        s = l.strip()
+        if s.startswith("#") and not s.startswith("#!") and not s.startswith("#}") and not (ext in (".j2", ".jinja", ".jinja2") and s.startswith("#{")):
+            if not cur:
+                start = i
+            body = s[1:]
+            body = body[1:] if body.startswith(" ") else body
+            cur.append(body)
+            continue
+        if cur:
+            blocks.append((start + 1, i, cur))
+            cur = []
+    if cur:
+        blocks.append((start + 1, len(lines), cur))
+    return blocks, lines
+
+
+def _jinja_comment_blocks(text):
+    out = []
+    for m in re.finditer(r"\{#-?(.*?)-?#\}", text, re.S):
+        start = text.count("\n", 0, m.start()) + 1
+        end = text.count("\n", 0, m.end()) + 1
+        out.append((start, end, m.group(1).split("\n")))
+    return out
+
+
+def _anchor_line(line):
+    s = line.strip()
+    for rx, kind in ((r"-\s+name:\s*(.+)", "task"), (r"-?\s*hosts:\s*(.+)", "play"),
+                     (r"(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{?", "function"),
+                     (r"def\s+(\w+)\s*\(", "function"), (r"class\s+(\w+)", "class"),
+                     (r"(?:export\s+|readonly\s+|local\s+)?([A-Z_][A-Z0-9_]*)=", "setting"),
+                     (r"-?\s*([A-Za-z_][\w.-]*)\s*:(?:\s|$)", "key"),
+                     (r"\[([^\]]+)\]$", "section")):
+        m = re.match(rx, s)
+        if m:
+            return kind, m.group(1).strip().strip("'\"")[:120]
+    return "line", s[:80]
+
+
+def build_field_notes(A, model_files):
+    """Field notes for an Atlas instance after build(); see the comment block above."""
+    E = A.entities
+    # ---- vocabulary Atlas already knows (exact names only)
+    vocab = {}
+
+    def add_vocab(name, eid, generic_ok):
+        if name and len(name) >= 3 and name not in vocab:
+            vocab[name] = (eid, generic_ok)
+
+    file_paths = {rel for rel, f in model_files.items()}
+    base_count = {}
+    for rel in file_paths:
+        b = rel.rsplit("/", 1)[-1]
+        base_count[b] = base_count.get(b, 0) + 1
+    for rel in file_paths:
+        add_vocab(rel, "file:" + rel, True)
+        b = rel.rsplit("/", 1)[-1]
+        if base_count[b] == 1 and "." in b and b not in ("main.yml", "main.yaml"):
+            add_vocab(b, "file:" + rel, True)
+    for e in E.values():
+        t, lab = e.get("type"), str(e.get("label") or "")
+        distinctive = bool(re.search(r"[_\-0-9]", lab))
+        if t == "var":
+            add_vocab(lab, e["id"], "_" in lab)
+        elif t in ("role", "group", "host"):
+            add_vocab(lab, e["id"], distinctive)
+        elif t == "playbook":
+            add_vocab(e.get("path"), e["id"], True)
+    # server paths Ansible writes, and systemd units it installs
+    dest_by_path, units_by_role, dests_by_role = {}, {}, {}
+    for e in E.values():
+        if e.get("type") not in ("task", "handler"):
+            continue
+        args = e.get("args") if isinstance(e.get("args"), dict) else {}
+        mod = short_module(e.get("module") or "")
+        role = e.get("role")
+        dest = args.get("dest") or args.get("path") if mod in ("template", "copy", "file", "lineinfile", "blockinfile", "get_url", "unarchive") else None
+        if isinstance(dest, str) and dest.startswith(("/", "{{")):
+            dest_by_path.setdefault(dest, []).append(e["id"])
+            if role:
+                dests_by_role.setdefault(role, []).append({"path": dest, "task": e["id"], "tpl": e.get("template_ref") or "",
+                                                           "src": args.get("src") if isinstance(args.get("src"), str) else ""})
+            m = re.search(r"/systemd/system/([^/]+\.(?:service|timer|socket|path|mount))$", dest)
+            if m and role:
+                units_by_role.setdefault(role, set()).add(m.group(1))
+        if mod in ("systemd", "service", "systemd_service") and isinstance(args.get("name"), str) and role:
+            units_by_role.setdefault(role, set()).add(args["name"])
+
+    # ---- 1-2. collect notes, anchored
+    raw_notes = []
+    for rel in sorted(model_files):
+        f = model_files[rel]
+        text = f.get("text")
+        if not text:
+            continue
+        name = rel.rsplit("/", 1)[-1]
+        ext = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
+        if ext in NOTE_MD_EXT:
+            raw_notes.extend(_md_notes(rel, text))
+        elif ext in NOTE_HASH_EXT or text.startswith("#!"):
+            raw_notes.extend(_comment_notes(A, rel, text, ext))
+        if len(raw_notes) >= NOTE_MAX:
+            A.warn(f"Field notes: stopped after {NOTE_MAX} notes")
+            break
+
+    # ---- 3-5. facts, links, kinds
+    notes = []
+    for i, n in enumerate(raw_notes):
+        prose_text = "\n".join(n["prose"])
+        all_text = prose_text + "\n" + "\n".join(n["cmds"])
+        for code in BACKTICK_RE.findall(prose_text):
+            if len(code.split()) >= 3 and _is_command(code) and code not in n["cmds"] and len(code) > 6 and "{{" not in code:
+                n["cmds"].append(code.strip())
+        defs, uses = [], []
+        for c in n["cmds"]:
+            for part in re.split(r"\n|&&|;", c):
+                m = SHELL_DEF_RE.match(part.strip())
+                if m and m.group(1) not in COMMON_ENV:
+                    defs.append({"name": m.group(1), "line": part.strip()})
+            uses += [u for u in SHELL_USE_RE.findall(c) if u not in COMMON_ENV]
+        paths = sorted({p.rstrip(".,") for p in SERVER_PATH_RE.findall(all_text) if len(p.rstrip(".,/")) > 4})
+        units = set()
+        for rx in UNIT_CMD_RES:
+            units.update(rx.findall(all_text))
+        units.update(w for w in BACKTICK_RE.findall(prose_text) if w.endswith(UNIT_SUFFIXES) and " " not in w)
+        units = {u for u in units if UNIT_NAME_RE.match(u) and not u.endswith("@")}
+        logs = [p for p in paths if p.startswith("/var/log") or p.endswith(".log") or "/log/" in p]
+        ticks = set(BACKTICK_RE.findall(all_text))
+        refs = []
+        for tok in set(re.findall(r"[A-Za-z0-9_][A-Za-z0-9_./@-]*[A-Za-z0-9_]", all_text)) | ticks:
+            tok = tok.strip().rstrip(".")
+            hit = vocab.get(tok)
+            if not hit or tok.lower() in NOTE_STOPWORDS:
+                continue
+            eid, generic_ok = hit
+            if (generic_ok or tok in ticks) and eid not in refs and eid != n.get("anchor_id"):
+                refs.append(eid)
+        refs.sort()
+        notes.append({
+            "id": f"n{i + 1}", "file": n["file"], "source": _note_source(n["file"], bool(n.get("md"))), "line": n["line"], "end": n["end"], "title": n["title"],
+            "anchor": n["anchor"], "anchor_id": n.get("anchor_id") or ("file:" + n["file"]),
+            "summary": _first_sentence(prose_text) if prose_text.strip() else (n["cmds"][0].split("\n")[0] if n["cmds"] else ""),
+            "text": n["text"][:NOTE_TEXT_MAX], "cmds": n["cmds"][:20], "defs": defs, "uses": sorted(set(uses)),
+            "paths": paths[:30], "logs": logs[:20], "units": sorted(units)[:20], "refs": refs[:40],
+            "kinds": _note_kinds(prose_text, bool(n["cmds"])), "_subject": n.get("subject"), "_md": n.get("md"),
+            "_subject_name": n.get("subject_name"),
+        })
+
+    # ---- 6. topics
+    subjects = {}
+
+    def subject_for(nt):
+        f = nt["file"]
+        parts = f.split("/")
+        if "roles" in parts[:-1] and parts.index("roles") + 2 < len(parts):
+            r = parts[parts.index("roles") + 1]
+            return ("role", r), r
+        if nt["_md"]:
+            return ("doc", nt["_subject"]), nt["_subject_name"]
+        kind = model_files.get(f, {}).get("kind")
+        if kind == "vars" and nt["anchor"][0] == "key":
+            role = _var_role(E, nt["anchor"][1])
+            if role:
+                return ("role", role), role
+        stem = parts[-1].split(".")[0]
+        if kind == "playbook":
+            return ("playbook", f), stem
+        if kind == "vars":
+            return ("vars", f), None
+        return ("file", f), (stem + " " + (parts[-2] if len(parts) > 1 else ""))
+
+    for nt in notes:
+        key, name = subject_for(nt)
+        s = subjects.setdefault(key, {"key": key, "name": name, "notes": []})
+        s["notes"].append(nt["id"])
+    for e in E.values():  # roles and entry playbooks are subjects even without notes (they still have facts)
+        if e.get("type") == "role" and not e.get("external"):
+            subjects.setdefault(("role", e["label"]), {"key": ("role", e["label"]), "name": e["label"], "notes": []})
+    words = {}
+    df = {}
+    for s in subjects.values():
+        ws = _name_words(s["name"]) if s["name"] else []
+        s["words"] = ws
+        for st in {w for w, _ in ws}:
+            df[st] = df.get(st, 0) + 1
+            for _, raw in ws:
+                if _stem(raw) == st:
+                    words.setdefault(st, {}).setdefault(raw, 0)
+                    words[st][raw] += 1
+    note_by_id = {n["id"]: n for n in notes}
+    for s in subjects.values():
+        best = None
+        for pos, (st, _) in enumerate(s["words"]):
+            score = (df.get(st, 0), -pos)
+            if best is None or score > best[0]:
+                best = (score, st)
+        s["topic"] = best[1] if best else None
+    # Subjects with no name words (e.g. group_vars notes not tied to a role): topic of what they mention.
+    role_topic = {s["key"][1]: s["topic"] for s in subjects.values() if s["key"][0] == "role"}
+    for s in subjects.values():
+        if s["topic"]:
+            continue
+        votes = {}
+        for nid in s["notes"]:
+            for r in note_by_id[nid]["refs"] + [note_by_id[nid]["anchor_id"]]:
+                t = _topic_of_entity(E, r, role_topic)
+                if t:
+                    votes[t] = votes.get(t, 0) + 1
+        s["topic"] = max(votes, key=lambda k: (votes[k], k)) if votes else "general"
+
+    topics = {}
+    for s in subjects.values():
+        t = topics.setdefault(s["topic"], {"id": s["topic"], "subjects": [], "notes": []})
+        t["subjects"].append(_subject_ref(E, s["key"]))
+        t["notes"].extend(s["notes"])
+        for nid in s["notes"]:
+            note_by_id[nid]["topic"] = s["topic"]
+    out_topics = []
+    all_defs = {}
+    for n in notes:
+        for d in n["defs"]:
+            all_defs.setdefault(d["name"], [])
+            if not any(x["line"] == d["line"] for x in all_defs[d["name"]]):
+                all_defs[d["name"]].append({"line": d["line"], "note": n["id"]})
+    for tid, t in topics.items():
+        roles = [x["id"][5:] for x in t["subjects"] if x["id"].startswith("role:")]
+        tnotes = [note_by_id[i] for i in t["notes"]]
+        cmds = {}
+        for n in tnotes:
+            for c in n["cmds"]:
+                cmds.setdefault(c, []).append(n["id"])
+        units = {}
+        for r in roles:
+            for u in sorted(units_by_role.get(r, ())):
+                units.setdefault(u, {"unit": u, "from": "repo", "role": r, "notes": []})
+        for n in tnotes:
+            for u in n["units"]:
+                units.setdefault(u, {"unit": u, "from": "notes", "role": "", "notes": []})["notes"].append(n["id"])
+        logpaths = {}
+        for n in tnotes:
+            for p in n["logs"]:
+                logpaths.setdefault(p, []).append(n["id"])
+        spaths = {}
+        for r in roles:
+            for d in dests_by_role.get(r, []):
+                spaths.setdefault(d["path"], {"path": d["path"], "tasks": [], "tpl": d["tpl"], "notes": []})["tasks"].append(d["task"])
+        for n in tnotes:
+            for p in n["paths"]:
+                if p not in logpaths:
+                    spaths.setdefault(p, {"path": p, "tasks": dest_by_path.get(p, [])[:5], "tpl": "", "notes": []})["notes"].append(n["id"])
+        needs = sorted({u for n in tnotes for u in n["uses"] if u in all_defs})
+        raws = words.get(tid, {})
+        exact = [r for r in raws if r.lower() == tid]
+        label = max(exact, key=lambda r: (raws[r], r)) if exact else (max(raws, key=lambda r: (raws[r], r)) if raws else tid)
+        if tid == "general":
+            label = "General"
+        out_topics.append({
+            "id": tid, "label": label, "subjects": sorted(t["subjects"], key=lambda x: (x["type"], x["label"])),
+            "notes": t["notes"], "commands": [{"run": c, "notes": ids} for c, ids in sorted(cmds.items(), key=lambda kv: (-len(kv[1]), kv[0]))],
+            "units": sorted(units.values(), key=lambda u: u["unit"]), "logs": [{"path": p, "notes": ids} for p, ids in sorted(logpaths.items())],
+            "paths": sorted(spaths.values(), key=lambda p: p["path"]), "needs": needs,
+            "counts": {k: sum(1 for n in tnotes if n["kinds"][0][0] == k) for k in NOTE_KIND_ORDER},
+        })
+    out_topics = [t for t in out_topics if t["notes"] or t["units"] or t["paths"]]
+    # Topics with a single note and no facts of their own are noise in the list: fold them into General.
+    general = next((t for t in out_topics if t["id"] == "general"), None)
+    small = [t for t in out_topics if t["id"] != "general" and len(t["notes"]) < 2 and not t["units"] and not t["paths"]]
+    if small:
+        if general is None:
+            general = {"id": "general", "label": "General", "subjects": [], "notes": [], "commands": [], "units": [], "logs": [],
+                       "paths": [], "needs": [], "counts": {k: 0 for k in NOTE_KIND_ORDER}}
+            out_topics.append(general)
+        for t in small:
+            general["subjects"] += t["subjects"]
+            general["notes"] += t["notes"]
+            general["commands"] += t["commands"]
+            general["logs"] += t["logs"]
+            for k, v in t["counts"].items():
+                general["counts"][k] += v
+            for nid in t["notes"]:
+                note_by_id[nid]["topic"] = "general"
+        out_topics = [t for t in out_topics if t not in small]
+    out_topics.sort(key=lambda t: (t["id"] == "general", -len(t["notes"]), t["label"].lower()))
+    for n in notes:
+        for k in ("_subject", "_md", "_subject_name"):
+            n.pop(k, None)
+    cmd_count = {}
+    for n in notes:
+        for c in set(n["cmds"]):
+            cmd_count[c] = cmd_count.get(c, 0) + 1
+    popular = [c for c, k in sorted(cmd_count.items(), key=lambda kv: (-kv[1], kv[0])) if k >= 2][:20]
+    return {"notes": notes, "topics": out_topics, "shellvars": all_defs, "popular": popular,
+            "rules": {k: [rx.pattern for kk, rx, _ in NOTE_KIND_RULES if kk == k] for k in NOTE_KIND_ORDER}}
+
+
+def _note_source(rel, md):
+    """Where a note comes from: code comments, a guide (README, runbook, docs), or a dated
+    design/planning document (history: useful context, not first-line operating advice)."""
+    if not md:
+        return "code"
+    parts = rel.lower().split("/")
+    if re.search(r"(^|[/_-])(19|20)\d{2}-\d{2}-\d{2}", rel) or any(p in ("plans", "specs", "spec", "briefs", "adr", "adrs",
+                                                                           "decisions", "rfcs", "rfc", "superpowers", "archive") for p in parts[:-1]):
+        return "design"
+    return "guide"
+
+
+def _var_role(E, name):
+    """The role whose defaults/vars define a variable, if exactly one does."""
+    v = E.get("var:" + name)
+    if not v:
+        return None
+    roles = set()
+    for d in v.get("defs", []):
+        p = d.get("src") or ""
+        parts = p.split("/")
+        if "roles" in parts and parts.index("roles") + 2 < len(parts) and parts[parts.index("roles") + 2] in ("defaults", "vars"):
+            roles.add(parts[parts.index("roles") + 1])
+    if len(roles) == 1:
+        return roles.pop()
+    uses = {}
+    for u in v.get("uses", []):
+        parts = (u.get("src") or "").split("/")
+        if "roles" in parts and parts.index("roles") + 1 < len(parts):
+            r = parts[parts.index("roles") + 1]
+            uses[r] = uses.get(r, 0) + 1
+    if uses:
+        best = max(uses, key=lambda k: (uses[k], k))
+        if uses[best] * 2 > sum(uses.values()):
+            return best
+    return None
+
+
+def _topic_of_entity(E, eid, role_topic):
+    e = E.get(eid)
+    if not e:
+        return None
+    if e.get("type") == "role":
+        return role_topic.get(e["label"])
+    role = e.get("role")
+    if not role and e.get("type") == "var":
+        role = _var_role(E, e["label"])
+    if not role and eid.startswith("file:"):
+        parts = eid[5:].split("/")
+        if "roles" in parts and parts.index("roles") + 1 < len(parts) - 1:
+            role = parts[parts.index("roles") + 1]
+    return role_topic.get(role) if role else None
+
+
+def _subject_ref(E, key):
+    kind, val = key
+    if kind == "role":
+        return {"type": "role", "id": "role:" + val, "label": val}
+    if kind == "playbook":
+        return {"type": "playbook", "id": "pb:" + val, "label": val}
+    if kind == "doc":
+        f, _, sec = val.partition("#")
+        return {"type": "doc", "id": "file:" + f, "label": f + (" › " + sec if sec else "")}
+    return {"type": "file", "id": "file:" + val, "label": val}
+
+
+def _clean_block(body):
+    lines = [l.rstrip() for l in body]
+    lines = [l for l in lines if not BOILER_RE.search(l)]
+    lines = ["" if DECOR_RE.match(l) else l for l in lines]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return _dedent(lines)
+
+
+def _looks_like_disabled_code(lines):
+    real = [l for l in lines if l.strip()]
+    if not real:
+        return True
+    if any(SENTENCE_RE.search(l) and not CODEY_RE.match(l) for l in real):
+        return False
+    return sum(1 for l in real if CODEY_RE.match(l)) * 2 >= len(real)
+
+
+def _comment_notes(A, rel, text, ext):
+    blocks, lines = _hash_comment_blocks(text, ext)
+    if ext in (".j2", ".jinja", ".jinja2"):
+        blocks += _jinja_comment_blocks(text)
+    out = []
+    code_seen_before = {}
+    first_code = next((i for i, l in enumerate(lines) if l.strip() and not l.strip().startswith(("#", "{#")) and l.strip() != "---"), len(lines))
+    for start, end, body in sorted(blocks):
+        body = _clean_block(body)
+        if not body:
+            continue
+        prose, cmds = _split_prose_code(body)
+        prose_text = "\n".join(prose).strip()
+        if len(prose_text) < NOTE_MIN_CHARS and not cmds:
+            continue
+        if not cmds and _looks_like_disabled_code(body):
+            continue
+        # What the note sits on: the next code line, if it follows without a blank line.
+        j = end
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        adjacent = j == end and j < len(lines)
+        header = start - 1 <= first_code and not adjacent
+        if adjacent:
+            kind, label = _anchor_line(lines[j])
+        else:
+            kind, label = ("file", rel.rsplit("/", 1)[-1]) if header else ("section", (prose_text.split("\n")[0])[:80])
+        anchor_id = _anchor_entity(A, rel, kind, label, j + 1) if adjacent else None
+        title = {"task": label, "play": f"Play: {label}", "function": f"{label}()", "setting": label,
+                 "key": label, "file": f"About {rel.rsplit('/', 1)[-1]}", "class": label}.get(kind) or _first_sentence(prose_text, 80)
+        out.append({"file": rel, "line": start, "end": end, "title": title, "anchor": [kind, label],
+                    "anchor_id": anchor_id, "prose": prose, "cmds": cmds, "text": "\n".join(body)})
+    return out
+
+
+def _anchor_entity(A, rel, kind, label, line):
+    by_src = getattr(A, "_by_src", None)
+    if by_src is None:
+        by_src = A._by_src = {}
+        for e in A.entities.values():
+            if e.get("src"):
+                by_src.setdefault(e["src"], []).append(e)
+    if kind in ("task", "play"):
+        for e in by_src.get(rel, ()):
+            if e.get("src") == rel and e.get("line") is not None and abs(e["line"] - line) <= 1 and e.get("type") in (
+                    "task", "handler", "block", "play", "include_tasks", "import_tasks", "include_role", "import_role"):
+                return e["id"]
+    if kind == "key" and ("var:" + label) in A.entities:
+        return "var:" + label
+    for pref in ("tpl:", "pb:"):
+        if (pref + rel) in A.entities:
+            return pref + rel
+    return "file:" + rel
+
+
+def _md_notes(rel, text):
+    """One note per Markdown section (H1-H3). README-style files with several H2 sections give
+    each section its own topic subject; smaller docs are one subject named after the file."""
+    lines = text.split("\n")
+    if lines and lines[0].strip() == "---":   # front matter
+        for k in range(1, min(len(lines), 60)):
+            if lines[k].strip() == "---":
+                lines = [""] * (k + 1) + lines[k + 1:]
+                break
+    secs, cur, fence, fence_lang = [], None, None, None
+    doc_title = None
+    for i, l in enumerate(lines):
+        m = re.match(r"^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)", l)
+        if m:
+            fence = None if fence and l.strip().startswith(fence) else (fence or m.group(1))
+        h = None if fence else re.match(r"^ {0,3}(#{1,3})\s+(.+?)\s*#*\s*$", l)
+        # Setext headings: a text line underlined with === (H1) or --- (H2).
+        if (not fence and not h and i + 1 < len(lines) and l.strip() and not l.lstrip().startswith(("-", "*", "|", ">"))
+                and re.match(r"^ {0,3}(=+|-{3,})\s*$", lines[i + 1])):
+            h = re.match(r"(.)(.*)", ("#" if lines[i + 1].strip()[0] == "=" else "##") + " " + l.strip())
+            h = re.match(r"^(#{1,2})\s+(.+)$", h.group(0))
+        elif cur is not None and not fence and re.match(r"^ {0,3}(=+|-{3,})\s*$", l) and cur.get("setext_line") == i:
+            continue
+        if h:
+            title = re.sub(r"[`*_]|\[([^\]]*)\]\([^)]*\)", r"\1", h.group(2)).strip()
+            if len(h.group(1)) == 1 and doc_title is None:
+                doc_title = title
+            cur = {"level": len(h.group(1)), "title": title, "line": i + 1, "body": [], "setext_line": i + 1}
+            secs.append(cur)
+        elif cur is None:
+            cur = {"level": 0, "title": "", "line": i + 1, "body": [l]}
+            secs.append(cur)
+        else:
+            cur["body"].append(l)
+    stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    h2 = [s for s in secs if s["level"] == 2]
+    # A README is a collection of topics; a runbook is one procedure. Split only the former.
+    split = stem.lower() == "readme" and len(h2) >= 2
+    out, h2_title = [], ""
+    for s in secs:
+        if s["level"] == 2:
+            h2_title = s["title"]
+        body = [l for l in s["body"] if not re.match(r"^\s*<!--.*-->\s*$", l)]
+        prose, cmds = [], []
+        fence, flang, run = None, None, []
+        for l in body:
+            m = re.match(r"^\s*(`{3,}|~{3,})\s*([\w+#.-]*)", l)
+            if m and not fence:
+                fence, flang, run = m.group(1), m.group(2).lower(), []
+                continue
+            if fence and l.strip().startswith(fence):
+                _, c = _split_prose_code(["    " + x for x in _dedent(run)], md_lang=flang or "sh")
+                if flang in ("", "bash", "sh", "shell", "console", "zsh", "text"):
+                    cmds += c
+                fence = None
+                continue
+            if fence:
+                run.append(l)
+            else:
+                prose.append(l)
+        prose_text = "\n".join(prose).strip()
+        if len(prose_text) < 20 and not cmds:
+            continue
+        subject = f"{rel}#{h2_title}" if split and h2_title else rel
+        out.append({"file": rel, "line": s["line"], "end": s["line"] + len(s["body"]), "md": True,
+                    "title": s["title"] or doc_title or stem, "anchor": ["section", s["title"] or stem],
+                    "anchor_id": "file:" + rel, "prose": prose, "cmds": cmds, "text": "\n".join(body).strip(),
+                    "subject": subject})
+    # The subject's NAME (used for topics) is the H2 title for split files, else the file stem + H1.
+    for n in out:
+        f, _, sec = n["subject"].partition("#")
+        n["subject"] = f + ("#" + sec if sec else "")
+        n["subject_name"] = sec if sec else f"{stem} {doc_title or ''}"
+    return out
 
 
 class Atlas:
@@ -2092,6 +2819,8 @@ class Atlas:
         self.discover_scripts()
         self.collect_files()
         self.run_checks()
+        field_notes = build_field_notes(self, self.file_map) if self.sources else {
+            "notes": [], "topics": [], "shellvars": {}, "popular": [], "rules": {}, "off": True}
         pb_roots = [f"pb:{self.rel(f)}" for f in self.playbooks if self.entities[f"pb:{self.rel(f)}"].get("root")]
         trees = {
             "playbooks": ["root:playbooks", [self.playbook_tree(p) for p in pb_roots]],
@@ -2116,7 +2845,7 @@ class Atlas:
                      "playbook_group_vars": sorted(self.pb_gv), "playbook_host_vars": sorted(self.pb_hv),
                      "scanned_files": len(self.files)},
             "entities": self.entities, "trees": trees, "plans": plans,
-            "files": self.file_map, "findings": self.findings, "rules": CHECK_RULES,
+            "files": self.file_map, "findings": self.findings, "rules": CHECK_RULES, "fieldnotes": field_notes,
         }
 
 

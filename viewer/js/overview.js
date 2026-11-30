@@ -32,6 +32,6 @@ function renderOverview(){
     el("li",null,"Run plan → Tags & limit: preview what --tags, --skip-tags and --limit would run."),
     el("li",null,"Files: browse and read any file in the repo; the Scripts filter lists shell scripts and how they are run."),
     el("li",null,"Click any file:line reference to open that file at that line."),
-    el("li",null,"Press ? for keyboard shortcuts: 1–6 switch tabs, ] hides the details panel, / searches."),
+    el("li",null,"Press ? for keyboard shortcuts: 1–7 switch tabs, ] hides the details panel, / searches."),
     el("li",null,"Search: type part of any name or value. Prefix with host:, group:, var:, task:, role:, play:, template: or file: to narrow. Press / to search, Esc to close, F to fit, T to switch light/dark.")))));
 }

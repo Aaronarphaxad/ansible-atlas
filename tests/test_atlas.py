@@ -136,5 +136,63 @@ class AtlasTests(unittest.TestCase):
                 self.assertEqual(out.parent.stat().st_mode & 0o777, 0o700)
 
 
+
+class FieldNotesTests(unittest.TestCase):
+    """The Field Notes tab: deterministic notes, links and topics from comments and docs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fn = atlas.Atlas(EXAMPLE).build()["fieldnotes"]
+        cls.by_title = {n["title"]: n for n in cls.fn["notes"]}
+
+    def test_comment_is_anchored_to_the_task_below_it(self):
+        n = self.by_title["Deploy site config"]
+        self.assertEqual(n["file"], "roles/nginx/tasks/main.yml")
+        self.assertTrue(n["anchor_id"].startswith("task:"))
+        self.assertEqual(n["source"], "code")
+
+    def test_commands_units_and_labels_come_from_the_text(self):
+        n = self.by_title["Deploy site config"]
+        self.assertEqual(n["cmds"], ["sudo nginx -t\njournalctl -u nginx -n 50 --no-pager"])
+        self.assertIn("nginx", n["units"])
+        kinds = dict(n["kinds"])
+        self.assertIn("gotcha", kinds)          # "NOT" / "never"
+        self.assertIn("howto", kinds)           # has a command
+        self.assertTrue(kinds["gotcha"].startswith("“"))   # the matched words are kept as the reason
+
+    def test_shell_variables_are_defined_and_used(self):
+        self.assertEqual(self.fn["shellvars"]["V"][0]["line"], 'V="--vault-password-file ~/.ansible/staging.vault"')
+        deploy = self.by_title["Deploy"]
+        self.assertIn("V", deploy["uses"])
+        self.assertIn("file:inventories/staging/hosts.yml", deploy["refs"])   # exact path match
+
+    def test_topics_come_from_names_and_carry_repo_facts(self):
+        nginx = next(t for t in self.fn["topics"] if t["id"] == "nginx")
+        self.assertIn("role:nginx", [s["id"] for s in nginx["subjects"]])
+        self.assertIn("/etc/nginx/conf.d/app.conf", [p["path"] for p in nginx["paths"]])
+        self.assertIn(self.by_title["Deploy site config"]["id"], nginx["notes"])
+
+    def test_no_sources_means_no_notes(self):
+        fn = atlas.Atlas(EXAMPLE, sources=False).build()["fieldnotes"]
+        self.assertEqual(fn["notes"], [])
+        self.assertTrue(fn.get("off"))
+
+    def test_notes_use_the_redacted_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "site.yml").write_text("# Log in with password: hunter2secret99 then run the deploy\n- hosts: all\n  tasks: []\n")
+            fn = atlas.Atlas(Path(d)).build()["fieldnotes"]
+            self.assertTrue(fn["notes"])
+            self.assertNotIn("hunter2secret99", json.dumps(fn))
+
+    def test_disabled_code_and_boilerplate_are_not_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "site.yml").write_text("# Managed by Ansible. Do not edit.\n# - name: old task\n#   debug: msg=x\n- hosts: all\n  tasks: []\n")
+            self.assertEqual(atlas.Atlas(Path(d)).build()["fieldnotes"]["notes"], [])
+
+    def test_unit_names_are_validated(self):
+        self.assertTrue(atlas.UNIT_NAME_RE.match("tlef-deploy@biocbot.timer"))
+        self.assertFalse(atlas.UNIT_NAME_RE.match("OnFailure=x.service"))
+        self.assertFalse(atlas.UNIT_NAME_RE.match(".service"))
+
 if __name__ == "__main__":
     unittest.main()

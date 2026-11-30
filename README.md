@@ -82,6 +82,7 @@ The map is the only file written. Re-run whenever the repo changes (about a seco
 - **Run plan:** a numbered list of what a playbook does, in order, with target hosts. **Tags & limit** previews `--tags`, `--skip-tags` and `--limit`, and the matching `ansible-playbook` command is shown with a Copy button.
 - **Files, notes & scripts:** read any file in the browser with secrets masked. Markdown notes open as a formatted preview (switch to Source any time), links between notes open in the viewer, and note text is searchable. External links are shown but never opened. The **Scripts** filter lists shell scripts and how each is run: on the hosts, on the control node, or by hand.
 - **Checks:** lint results (errors, warnings, info) in the Overview and on each affected item.
+- **Field Notes:** an operator's guide built from the comments and Markdown already in the repo: copyable commands, log locations, the server files each role writes, gotchas and how-tos, grouped by topic. [How it works ↓](#field-notes)
 - **Search** (`/`) across everything, with matches highlighted on the map; light/dark mode (`T`); keyboard shortcuts (`?`).
 
 <details>
@@ -90,7 +91,7 @@ The map is the only file written. Re-run whenever the repo changes (about a seco
 | Key | Does |
 |---|---|
 | `/` | Search |
-| `1`–`6` | Switch tab |
+| `1`–`7` | Switch tab |
 | `←` `→` `↑` `↓` | Map: parent · first child · previous / next node |
 | `Enter` · `Space` | Map: expand / collapse the selected node |
 | `N` · `Shift+N` | Map: next / previous search match |
@@ -138,6 +139,31 @@ A map contains real hostnames, IPs and variable values. Don't commit or publish 
 
 - If you save a map inside a git repo where it isn't ignored, `atlas.py` warns you.
 - Generated maps carry a marker, and this repo refuses to commit them: `.gitignore` is an allowlist, `.githooks/pre-commit` blocks marked files and private keys (enable it with `git config core.hooksPath .githooks`), and CI fails if one slips through.
+
+## Field Notes
+
+Most Ansible repos already explain themselves in comments: why a task is ordered the way it is, the command to check a service, the variable that silently falls back. Field Notes collects that knowledge into one tab so you can find it when something breaks. It works on any repo with no changes to it; a repo with few comments just gets a short tab.
+
+**What you get, per topic** (`nfs`, `deploy`, `users`, …):
+
+- **Commands** found in the notes, each with Copy and ☆ Pin (pins are kept in your browser). If a command uses `$V` or `$APP`, the line that sets it is one click away.
+- **Logs and services:** systemd units the topic's roles install, plus units and log paths mentioned in its notes, each with the `journalctl` / `tail` command to read them.
+- **Files on the servers:** every path the topic's roles write (`dest:`), linked to the task and template that write it.
+- **Gotchas, How-tos and Background:** the notes themselves, each linked to its file and line and to the task or variable it sits on.
+
+The start page lists pinned commands, the shell variables the notes rely on (for example a `V="--vault-password-file …"` line from a runbook), and commands that appear in several notes. One search box covers every note, command, path and error message.
+
+**How it works.** No AI, no annotations, nothing guessed. Every step is a plain rule you can check:
+
+1. **Notes** are blocks of `#` comments, Jinja `{# … #}` comments and Markdown sections, read from the same redacted text the file viewer shows. Commented-out code and "managed by Ansible" boilerplate are skipped.
+2. **Anchors:** a comment directly above a task, variable or function is about that thing; one at the top of a file is about the file.
+3. **Facts** are found by pattern: commands (code blocks, indented comment lines, or `backticks` starting with a known command), `NAME=value` definitions and `$NAME` uses, server paths, log paths and systemd unit names.
+4. **Links** are exact matches against names Atlas already knows: variables, roles, groups, hosts, playbooks and file paths. Ordinary words only link when written in `backticks`.
+5. **Labels** (Gotcha, How-to, Why, History) come from keyword rules (for example "never", "silently" or "falls back" make a Gotcha), and each label shows the words that set it.
+6. **Topics** come from the words in role, playbook and document names: a name's most widely shared word becomes its topic, so `nfs_server`, `nfs_client` and `docs/nfs-troubleshooting.md` meet under `nfs`. README sections each count as a name of their own. A short list of common ops synonyms (`lb` → `loadbalancer`, `ssl` → `certificate`) is applied.
+7. **Sources:** notes are tagged *Code comments*, *Guides* (README, runbooks, docs) or *Design & history docs* (dated files, or folders named plans, specs, briefs, ADRs). Design docs are hidden by default; switch them on above the list.
+
+Its limits are the limits of the rules: it can't write a procedure nobody wrote down, it only links exact names, and a label can be wrong (the reason is always shown). Built with `--no-sources`, the tab is empty.
 
 ## Limitations
 

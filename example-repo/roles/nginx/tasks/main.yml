@@ -3,6 +3,10 @@
     name: nginx
   tags: [packages]
 
+# nginx is reloaded, never restarted, so a bad config does NOT take the site down:
+# the old config keeps serving. Check the rendered file before blaming the app:
+#     sudo nginx -t
+#     journalctl -u nginx -n 50 --no-pager
 - name: Deploy site config
   ansible.builtin.template:
     src: site.conf.j2

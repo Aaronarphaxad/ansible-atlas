@@ -45,7 +45,7 @@ function boot(){
     if(handleMapKey(e))return;                                         // arrows / Enter / Space on a map
     if((e.key==="n"||e.key==="N")&&VIEWS[current]&&searchHits.size&&!document.querySelector(".overlay")){stepMatch(e.shiftKey?-1:1);return;}
     if(e.altKey&&e.key==="ArrowLeft"&&history.length){e.preventDefault();back();return;}
-    if(/^[1-6]$/.test(e.key)&&!e.altKey){setTab(TABS[+e.key-1][0]);return;}
+    if(/^[1-7]$/.test(e.key)&&!e.altKey){setTab(TABS[+e.key-1][0]);return;}
     if(e.key==="?"){e.preventDefault();showShortcuts();return;}
     if(e.key==="]"){setDetailHidden(!document.body.classList.contains("nodetail"));return;}
     if(e.key==="/"){e.preventDefault();q.focus();q.select();}
